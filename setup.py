@@ -23,7 +23,7 @@ author_email = 'isrd-support@isi.edu'
 setup(
     name='deriva-extras',
     description='DERIVA extra modules',
-    version='0.1',
+    version='0.2',
     url=url,
     author=author,
     author_email=author_email,
@@ -47,7 +47,7 @@ setup(
 #    },
     # move all image processing to requires if downloading lots of dependencies is a concern. 
     install_requires=[
-        'deriva>1.7.12',
+        'deriva>=1.7.12',
     ],
     license='Apache 2.0',
     classifiers=[

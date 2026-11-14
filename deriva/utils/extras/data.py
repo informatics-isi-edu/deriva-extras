@@ -73,16 +73,16 @@ def get_batch_len(payload, index=0, batch_size=10000, batch_bytes=2000000, decre
         batch = payload[index:index+nrows]
         bytes = approx_json_bytecnt(batch)
 
-    # -- if the above doesn't work, iterate over each array element, add one by one.  
+    # -- if the above doesn't work, iterate over each array element, add one by one.
     if nrows <= 0:
-        #print("+++ Iterate over payload")
-        total_bytes = 0
-        for i in range(len(payload)-index):
-            total_bytes += approx_json_bytecnt(payload[index+i])
-            #print("  index:%d,  i: %d, bytes: %d, total_bytes: %d" % (index, i, approx_json_bytecnt(payload[index+i]), total_bytes))
+        # count rows that fit, using the same accounting as approx_json_bytecnt(list): "[" "]" + row + ","
+        total_bytes = 2
+        nrows = 0
+        for row in payload[index:]:
+            total_bytes += 1 + approx_json_bytecnt(row)
             if total_bytes > batch_bytes:
                 break
-        nrows = i  # nrows = the previous index before break + 1 (for size) e.g. i - 1 + 1
+            nrows += 1
 
     # -- ensure a batch size of 1        
     if nrows <= 0: nrows = 1
@@ -96,8 +96,8 @@ def insert_table_rows(catalog, schema_name, table_name, payload, defaults=None, 
 
     Args:
         catalog (obj): Deriva ERMrest catalog
-        schema_name (str): schema name of the table to delete rows from
-        table_name (str): table name to delete rows from
+        schema_name (str): schema name of the table to insert rows to
+        table_name (str): table name to insert rows to
         payload (list): the rows to be inserted
         defaults (list): a list of default columns to be filled by ERMrest
         batch_size (int): the targeted number of rows per batch
@@ -121,36 +121,25 @@ def insert_table_rows(catalog, schema_name, table_name, payload, defaults=None, 
     index = 0
     nrows = batch_size
     payload_len = len(payload)
-    print("** insert_if_not_exist: %s:%s payload len: %d rows (%d bytes)" % (schema_name, table_name, payload_len, approx_json_bytecnt(payload)))
+    print("** insert_table_rows: %s:%s payload len: %d rows (%d bytes)" % (schema_name, table_name, payload_len, approx_json_bytecnt(payload)))
     
     while index < payload_len:
-        """# old implementation
-        #nrows = batch_size  # old implementation
-        batch = payload[index:index+nrows]
-        bytes = approx_json_bytecnt(batch)
-        while bytes > batch_bytes:
-            nrows = nrows - 1000
-            batch = payload[index:index+nrows]            
-            bytes = approx_json_bytecnt(batch)
-        if nrows <= 0: nrows = 1
-        """
         nrows = get_batch_len(payload, index=index, batch_size=batch_size, batch_bytes=batch_bytes, decrement=decrement)
-        
         batch = payload[index:index+nrows]
-        #print("index=%d nrows=%d bytes=%d" % (index, nrows, bytes))
+        #bytes = approx_json_bytecnt(batch)
+        #print("  - inserting %s:%s : rows[%d:%d](%d bytes) => \n%s " % (schema_name, table_name, index, nrows, bytes, json.dumps(batch[0:2], indent=4, sort_keys=True)))
         resp = catalog.post(
             "/entity/%s:%s%s" % (urlquote(schema_name), urlquote(table_name), query_str),
             json=batch
         )
         inserted.extend(resp.json())
-        #print("inserting rows[%d:%d](%d bytes): %s:%s => \n%s " % (index, nrows, bytes, schema_name, table_name, json.dumps(resp.json(), indent=4, sort_keys=True)))        
-        #print("  - inserting rows[%d:%d](%d bytes): %s:%s " % (index, index+nrows, bytes, schema_name, table_name))
+        #print("  - inserted %s:%s : rows[%d:%d](%d bytes)" % (schema_name, table_name, index, index+nrows, bytes ))
         index = index + nrows
 
     return(inserted)
 
 # ---------------------------------------------------------------
-def insert_rows_if_not_exist(catalog, schema_name, table_name, payload, defaults=None, batch_size=10000, batch_bytes=2000000):
+def insert_if_not_exist(catalog, schema_name, table_name, payload, defaults=None, batch_size=10000, batch_bytes=2000000):
     """insert rows into specified table. Skip rows that already exist.
     This function call insert_table_rows with onconflict="skip".
     
@@ -166,8 +155,8 @@ def update_table_rows(catalog, schema_name, table_name, model=None, keys=["RID"]
     Args:
         model (obj): Deriva ERMrest model. This positional argument used to be catalog. For backward compatibility,
     this is also allowed, but the model will be fetched from the server every time this is called (not efficient). 
-        schema_name (str): schema name of the table to delete rows from
-        table_name (str): table name to delete rows from
+        schema_name (str): schema name of the table to update rows to
+        table_name (str): table name to update rows to
         model (obj): ERMrest model object. If not provided, we will fetch it from the ERMrest catalog.
         keys (list): the key columns to use for updates
         column_names (list): the name of columns to be updated. If None, all applicable columns will be updated
@@ -207,26 +196,17 @@ def update_table_rows(catalog, schema_name, table_name, model=None, keys=["RID"]
     print("** update_table: %s:%s payload len: %d rows (%d bytes)" % (schema_name, table_name, payload_len, approx_json_bytecnt(payload)))
     
     while index < payload_len:
-        """
-        nrows = batch_size  # reset nrows
-        batch = payload[index:index+nrows]
-        bytes = approx_json_bytecnt(batch)
-        while bytes > batch_bytes and nrows > 1:  # TODO: better backoff algorithm
-            nrows = max(1, nrows - 1000)
-            batch = payload[index:index+nrows]            
-            bytes = approx_json_bytecnt(batch)
-        """
         nrows = get_batch_len(payload, index=index, batch_size=batch_size, batch_bytes=batch_bytes, decrement=decrement)
-            
-        #print("- updating rows[%d:%d](%d bytes): %s:%s => \n%s " % (index, nrows, bytes, schema_name, table_name, json.dumps(batch, indent=4, sort_keys=True)))
+        batch = payload[index:index+nrows]
+        #bytes = approx_json_bytecnt(batch)        
+        #print("  - updating  %s:%s : rows[%d:%d](%d bytes) => \n%s " % (schema_name, table_name, index, nrows, bytes, json.dumps(batch, indent=4, sort_keys=True)))
         resp = catalog.put(
             "/attributegroup/%s:%s/%s;%s" % (urlquote(schema_name), urlquote(table_name), ','.join([ urlquote(k) for k in keys ]), cnames),
             json=batch
         )
         updated.extend(resp.json())
-        print("  - updated rows[%d:%d](%d bytes): %s:%s " % (index, index+nrows, bytes, schema_name, table_name))
+        #print("  - updated %s:%s : rows[%d:%d](%d bytes)" % (schema_name, table_name, index, index+nrows, bytes))
         index = index + nrows
-
 
     return(updated)
 
@@ -269,8 +249,9 @@ def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=None
                       update_existing=True, defaults=None, verbose=False, dry_run=False, update_only=False):
     """
     Check rows in payload against existing ermrest entries provided. If any of the column values of a row is different,
-    add the row to the update list. The function returns ermrest rows that have been updated.
-        
+    add the row to the update list. The function returns ermrest rows that have been updated. This function assumes
+    that the payload is uniform e.g. all rows have the same keys.
+    
     Args:
         model (obj): ermrest model
         sname (str): schema name of the table to have its rows updated
@@ -296,13 +277,14 @@ def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=None
     catalog = model.catalog    
     table = model.schemas[sname].tables[tname]
     
-    exclude_key_values = [ get_key_values(row, keys) for row in exclude_rows ]  # exclude key values
+    exclude_key_values = { get_key_values(row, keys) for row in exclude_rows }  # exclude key values
     exclude_columns = set( ["RID", "RCT", "RMT", "RCB", "RMB"] + keys + exclude_cnames )
+    # -- update_columns: intersection of payload and existing rows, assuming all rows have the same keys
     update_columns = set(model.schemas[sname].tables[tname].columns.elements) - set(exclude_columns)
-    update_columns = list( update_columns & set(payload[0].keys()) )  # intersection of payload and existing rows
+    update_columns = list( update_columns & set(payload[0].keys()) )  
 
-    inserting = inserted = []
-    updating = updated = []
+    inserting, inserted = [], []
+    updating, updated = [], []
     for row in payload:
         key_val = get_key_values(row, keys)
         existing_row = existing_key2rows.get(key_val, None)
@@ -342,7 +324,7 @@ def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=None
         if verbose: print("x upsert_table_rows: %s -- no rows to update (from %d)" % (tname, len(payload)))
         pass
 
-    if update_existing:
+    if update_existing and not dry_run:
         for row in inserted:
             existing_key2rows[get_key_values(row, keys)] = row
         for row in updated:
@@ -511,11 +493,63 @@ def urlquote_list(attr_list):
     return(quoted_list)
 
 # ---------------------------------------------------------------
-# example of descending order: "RID::desc::"
+def get_unified_sort(sort_list):
+    """Convert a list of sort criteria described below to a unified sort list of (<cname>, <is_descending>):
+    - (<cname>, <is_descending>): a tuple of column_name, and whether descending order should be applied;
+    - (<cname>, <str>) : a tuple of column_name, and sort direction string of "asc", "desc", "ascending", or "descending"; or 
+    - <cname> which implies (<cname>, False)
+
+    Args:
+        sort_list (list): a list of sort criteria.
+
+    Return:
+       list: a unified sort list of (<cname>, <is_descending>) tuples
+
+    Raises:
+        TypeError: if the sort_list members are not supported.
+    
+    Note: By default, the ermrest sorting order is ascending (e.g. is_descending=False)
+    """
+    
+    if not sort_list: return []
+    
+    xforms = []
+    for item in sort_list:
+        if isinstance(item, str):
+            xforms.append((item, False))
+        elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], bool):
+            xforms.append(item)
+        elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], str) and item[1].lower() in ["asc", "desc", "ascending", "descending"]:
+            if item[1].lower() in ["asc", "ascending"]:
+                xforms.append((item[0], False))
+            else:
+                xforms.append((item[0], True))
+        else:
+            raise TypeError("Non-supported sort criteria: expect (<col_name>, <is_descending(bool)>), but %s is provided" % (str(item)))
+        
+    return xforms
+    
+# ---------------------------------------------------------------
+def get_ermrest_output_cname(cname):
+    """Convert the input cname including raw column name and alias syntax into the expected ermrest output cname.
+    Ermrest query supporting aliases (e.g. A:column_name or M:=A:column_name, where M and A are aliases)
+    which will affect the column names in the return payload. This function helps extracting appropriate
+    column values from the payload such as the case of sorting.
+
+    Args:
+        cname (str): input column name
+
+    Returns:
+        str : expected ermrest output cname in the ermrest query return payload
+    """
+    
+    return cname.split(":=", 1)[0] if ":=" in cname else cname.rsplit(":", 1)[-1]
+
+# ---------------------------------------------------------------
 """
   attr_list is a string attached to the query for projection/aggregate lists.
 """
-def get_ermrest_query(catalog, schema_name, table_name, constraints=None, keys=["RID"], attributes=None, aggregates=None, sort=["RID"], limit=None, batch_size=5000):
+def get_ermrest_query(catalog, schema_name, table_name, constraints=None, keys=["RID"], attributes=None, aggregates=None, sort=["RID"], limit=None, batch_size=5000, dry_run=False):
     """
     Args:
         catalog (obj): catalog
@@ -525,16 +559,22 @@ def get_ermrest_query(catalog, schema_name, table_name, constraints=None, keys=[
         keys (list): a list of keys to be used for attributegroup API
         attributes (list): a list of attributes for attributegroup API
         aggregates (list): a list of aggretates for aggregate API
-        sort (list): sort columns
-    
-    TODO: address sort (to support direction) and after
+        sort (list): sort list of either a column name (assuming descending=False) or tuples of (<cname>, <is_descending>)
+           or (<cname>, <asc|desc|ascending|descending>). The sort columns need to be in the return ermrest results.
+           If sort cname is not in the return ermrest results, ermrest_query will fail.
+        dry_run (bool): whether to perform actual ermrest query
+
     """
-    payload = []
-    if not limit:
-        limit = 10000000
+
+    if not limit: limit = 10000000    
+    if not keys: keys = ["RID"]
+    if not sort: sort = [ get_ermrest_output_cname(k) for k in keys ] # address M:RID
+    unified_sort = get_unified_sort(sort)
+    payload = []    
     after = []
     while True:
         page_size = limit if limit < batch_size else batch_size
+        if page_size == 0: break
         # -- base api
         api = "attributegroup" if attributes else "aggregate" if aggregates else "entity"
         url = "/%s/M:=%s:%s" % (api, urlquote(schema_name), urlquote(table_name))
@@ -552,24 +592,26 @@ def get_ermrest_query(catalog, schema_name, table_name, constraints=None, keys=[
             url = "%s/%s" % (url, ",".join(quoted_list))
         # -- sort
         if api not in ["aggregate"]:
-            if sort:
-                url = "%s@sort(%s)" % (url, ",".join(urlquote_list(sort)))
-            if after:
-                url = "%s@after(%s)" % (url, ",".join( [ urlquote(v) for v in after ]))
+            if unified_sort:
+                sort_str = ",".join( ["%s%s" % (urlquote(item[0]), "::desc::" if item[1] else "") for item in unified_sort ] )
+                url = "%s@sort(%s)" % (url, sort_str)
+                if after:
+                    url = "%s@after(%s)" % (url, ",".join( [ "::null::" if v is None else urlquote(str(v)) for v in after ]))
             url = "%s?limit=%d" % (url, page_size)
-        print("get_ermrest_query: url = %s" % (url))
-        rows = catalog.get(url).json()
+        print("get_ermrest_query %s: url = %s" % ("[DRY RUN]" if dry_run else "", url))
+        rows = catalog.get(url).json() if not dry_run else []
         payload.extend(rows)
         n = len(rows)
         if len(rows) == 0 or n < batch_size:
             break
         else:
-            after = [ rows[-1][k] for k in sort ]
+            after = [ rows[-1][item[0]] for item in unified_sort ]
             limit = limit - n
     return(payload)
 
 
 # ---------------------------------------------------------------
+
 # This is needed by PDB
 def get_key2rows(catalog, schema_name, table_name, constraints='', keys=["RID"], attributes=None, sort=["RID"], limit=None):
     """ Create a key2rows dict based on provided key columns.
@@ -580,7 +622,7 @@ def get_key2rows(catalog, schema_name, table_name, constraints='', keys=["RID"],
     key2rows = {}
     rows = get_ermrest_query(catalog, schema_name, table_name, constraints=constraints, keys=keys, attributes=attributes, sort=sort, limit=limit)
     # strip alias from keys 
-    dict_keys = [ k.rsplit(":", 1)[1] if len(k.rsplit(":", 1)) == 2 else k for k in keys ]
+    dict_keys = [ get_ermrest_output_cname(k) for k in keys ] 
     if len(dict_keys) == 1:
         key2rows = { row[dict_keys[0]]: row for row in rows  }
     elif len(dict_keys) > 1:
@@ -601,6 +643,9 @@ if __name__ == "__main__":
     catalog.dcctx['cid'] = "cli/test"
     #store = HatracStore("https", args.host, credentials)
 
+    rows = get_ermrest_query(catalog, "PDB", "entry", sort=[("RMT", True), ("RID", "DESC")], limit=10, dry_run=True)
+
+    """
     payload=[ { "x": "0123456789-%d" % (i) } for i in range(100) ]
     batch_bytes=400
     index = 0
@@ -608,7 +653,7 @@ if __name__ == "__main__":
         nrows = get_batch_len(payload, index=index, batch_size=40, batch_bytes=batch_bytes, decrement=8)
         print("==> index: %d, nrows: %d, bytes: %d --> %s" % (index, nrows, approx_json_bytecnt(payload[index:index+nrows]), payload[index:index+nrows]))
         index = index + nrows
-
+    """
     
     #constraints = "T:=Vocab:System_Generated_File_Type/A:=Vocab:Archive_Category/$M"
     #attributes = ["RID2:=M:RID","File_Type:=M:File_Type","Archive_Category:=A:Name","Agg:=array(A:Directory_Name)"]
