@@ -51,6 +51,7 @@ def approx_json_bytecnt(data):
         raise TypeError('cannot estimate size of unexpected data %r' % data)
 
 # ---------------------------------------------------------------
+# by bytes
 def get_batch_len(payload, index=0, batch_size=10000, batch_bytes=2000000, decrement=1000):
     """
     Calculate batch length based payload data. Try to fit the batch based on 2 heuristics:
@@ -245,8 +246,8 @@ def get_key_values(row, key_cnames):
 
 
 # ---------------------------------------------------------------
-def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=None, exclude_cnames=None, exclude_rows=None,
-                      update_existing=True, defaults=None, verbose=False, dry_run=False, update_only=False):
+def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=["RID"], exclude_cnames=None, exclude_rows=None,
+                      update_existing=True, defaults=None, update_only=False, verbose=False, dry_run=False ):
     """
     Check rows in payload against existing ermrest entries provided. If any of the column values of a row is different,
     add the row to the update list. The function returns ermrest rows that have been updated. This function assumes
@@ -269,7 +270,7 @@ def upsert_table_rows(model, sname, tname, payload, existing_key2rows, keys=None
         list: a list of rows that have been updated in Ermrest, empty when nothing was modified or when dry_run is set
     """
 
-    if keys is None: keys = ["RID"]
+    if not keys: keys = ["RID"]
     if exclude_cnames is None: exclude_cnames = []
     if exclude_rows is None: exclude_rows = []
     if not payload: return []
@@ -432,8 +433,8 @@ def get_batch_size_by_str_length(keys, kvals, start_index, length_limit=None):
     return batch_size
 
 
-def delete_table_rows_by_keys(catalog, sname, tname, keys, key_values, length_limit=None, dry_run=True, verbose=False):
-    """Delete sample with the specified RIDs from sample table in batches (due to URL length limitation and response time).
+def delete_table_rows_by_keys(catalog, sname, tname, keys, key_values, length_limit=URL_LENGTH_LIMIT, dry_run=True, verbose=False, batch_limit=5000):
+    """Delete sample with the specified keys and their values. The request is broken into multiple requests based on URL length limit. 
     Note: Deleting rows will also delete db indices which could leads to server server timeout if the payload is too large.
     
     Args:
@@ -442,9 +443,11 @@ def delete_table_rows_by_keys(catalog, sname, tname, keys, key_values, length_li
         tname (str): table name to delete rows from
         keys (list): key column names
         kvals (list): a list of key values if key length = 1 else a list of key column value tuples
-        length_limit (int): API string length limit
+        length_limit (int): API/url string length limit
         dry_run (bool): print out the details of the delete intention without actually submitting the request to the server    
         verbose (bool): whether to print progress to stdout
+        batch_limit (int): maximum number of key_values to be deleted per request. For some tables that has large amount of rows per key value or large indexing,
+          deleting many rows could lead to timeout. In these cases, we want to post a batch limit to avoid timeout. 
     """
     
     if not key_values: return
@@ -454,16 +457,18 @@ def delete_table_rows_by_keys(catalog, sname, tname, keys, key_values, length_li
     if verbose: print(f"- delete_table_rows_by_keys: {tname} - deleting [n={len(key_values)}][0:5]: {key_values[0:5]}")
 
     if not length_limit: length_limit = URL_LENGTH_LIMIT
+    if not batch_limit: batch_limit=5000
     index = 0
     total = len(key_values)
     while index < total:
-        batch_size = get_batch_size_by_str_length(keys, key_values, index, length_limit)
-        if verbose: print("  - delete_table_rows_by_keys: index: %d, batch_size: %d" % (index, batch_size))
-        kvals = key_values[index:index+batch_size]
+        req_size = get_batch_size_by_str_length(keys, key_values, index, length_limit)
+        if req_size > batch_limit: req_size = batch_limit 
+        if verbose: print("  - delete_table_rows_by_keys: index: %d, req_size: %d" % (index, req_size))
+        kvals = key_values[index:index+req_size]
         # built with the same helpers get_batch_size_by_str_length measures, so the two cannot drift apart
         constraints = _key_constraints(keys, [ _key_constraint_term(keys, kval) for kval in kvals ])
         delete_table_rows(catalog, sname, tname, constraints=constraints, dry_run=dry_run, verbose=verbose)
-        index += batch_size
+        index += req_size
     
 
 # ---------------------------------------------------------------
@@ -609,6 +614,49 @@ def get_ermrest_query(catalog, schema_name, table_name, constraints=None, keys=[
             limit = limit - n
     return(payload)
 
+
+# ---------------------------------------------------------------
+def get_ermrest_query_by_keys(catalog, sname, tname, keys, key_values, attribute_keys=["RID"], attributes=None, aggregates=None, sort=["RID"], limit=None, batch_size=5000, length_limit=None, dry_run=False, verbose=False):
+    """Query ermrest based on specified key columns and values. The request is broken into multiple requests based on URL length limit.
+    
+    Args:
+        catalog (obj): catalog
+        schema_name (str): schema name for ermrest API
+        table_name (str): table name for ermrest API. This table will also be assigned an alias M
+        keys (list): column names to be used in the query
+        key_values (list): a list of column values if keys length = 1 else a list of column value tuples corresponding to provided keys
+        attribute_keys (list): a list of columns to be used for attributegroup API
+        attributes (list): a list of attributes for attributegroup API
+        aggregates (list): a list of aggretates for aggregate API
+        sort (list): sort list of either a column name (assuming descending=False) or tuples of (<cname>, <is_descending>)
+           or (<cname>, <asc|desc|ascending|descending>). The sort columns need to be in the return ermrest results.
+           If sort cname is not in the return ermrest results, ermrest_query will fail.
+        dry_run (bool): whether to perform actual ermrest query
+    """
+    
+    if not key_values: return []
+    if len(keys) > 1:
+        for cval in key_values:
+            if not isinstance(cval, (list, tuple)) or len(cval) != len(keys):
+                raise ValueError(f"INPUT_ERROR: len of column names ({len(keys)}) and values ({len(cval)}) are not the same")
+    
+    if verbose: print(f"- get_ermrest_query_by_keys: {tname} - querying [n={len(key_values)}][0:5]: {key_values[0:5]}")
+    
+    if not length_limit: length_limit = URL_LENGTH_LIMIT
+    index = 0
+    total = len(key_values)
+    results = []
+    while index < total:
+        req_size = get_batch_size_by_str_length(keys, key_values, index, length_limit)
+        if verbose: print("  - get_ermrest_query_by_keys: index: %d, req_size: %d" % (index, req_size))
+        kvals = key_values[index:index+req_size]
+        # built with the same helpers get_batch_size_by_str_length measures, so the two cannot drift apart
+        constraints = _key_constraints(keys, [ _key_constraint_term(keys, kval) for kval in kvals ])
+        rows = get_ermrest_query(catalog, sname, tname, constraints=constraints, keys=attribute_keys, attributes=attributes, aggregates=aggregates, sort=sort, limit=limit, batch_size=batch_size, dry_run=dry_run)
+        index += req_size
+        results.extend(rows)
+        
+    return results
 
 # ---------------------------------------------------------------
 

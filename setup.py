@@ -49,11 +49,12 @@ setup(
     install_requires=[
         'deriva>=1.7.12',
     ],
-    license='Apache 2.0',
+    #license='Apache 2.0',             # deprecated. TO REMOVE.
+    license_expression='Apache-2.0',   # replaces license='Apache 2.0'
     classifiers=[
         'Intended Audience :: Science/Research',        
         'Intended Audience :: Developers',
-        'License :: OSI Approved :: Apache Software License',
+        #'License :: OSI Approved :: Apache Software License', # deprecated
         'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
